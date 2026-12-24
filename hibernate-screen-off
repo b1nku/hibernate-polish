@@ -1,0 +1,33 @@
+#!/bin/sh
+# systemd-sleep hook: turn the screen off while the machine hibernates, and
+# back on after it resumes. Without it, the lock screen sits frozen
+# mid-animation while the hibernation image is written.
+#   $1: pre | post    $2: suspend | hibernate | hybrid-sleep | suspend-then-hibernate
+case "$2" in
+    hibernate | hybrid-sleep | suspend-then-hibernate) ;;
+    *) exit 0 ;;
+esac
+case "$1" in
+    pre) action=off ;;
+    # Give the lock screen a moment to finish drawing before it shows.
+    post) action=on; sleep 0.5 ;;
+    *) exit 0 ;;
+esac
+
+for rt in /run/user/*; do
+    uid=${rt##*/}
+    user=$(id -nu "$uid" 2>/dev/null) || continue
+    for sock in "$rt"/hypr/*/.socket.sock; do
+        [ -S "$sock" ] || continue
+        sig=${sock%/.socket.sock}
+        sig=${sig##*/}
+        run() {
+            runuser -u "$user" -- env XDG_RUNTIME_DIR="$rt" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+                timeout 3 hyprctl dispatch "$@" 2>/dev/null
+        }
+        # Lua config first, then the classic hyprland.conf dispatcher.
+        out=$(run "hl.dsp.dpms({ action = \"$action\" })")
+        [ "$out" = "ok" ] || run dpms "$action" >/dev/null
+    done
+done
+exit 0

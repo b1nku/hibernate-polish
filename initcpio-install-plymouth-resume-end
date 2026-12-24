@@ -1,0 +1,19 @@
+#!/bin/bash
+# mkinitcpio hook: finish the Plymouth boot animation before resuming from
+# hibernation. Needs the plymouth and systemd hooks.
+
+build() {
+    add_file /etc/initcpio/plymouth-resume-end /usr/local/bin/plymouth-resume-end 755
+    add_systemd_drop_in systemd-hibernate-resume.service plymouth-resume-end <<'DROPIN'
+[Service]
+ExecStartPre=-/usr/local/bin/plymouth-resume-end
+DROPIN
+}
+
+help() {
+    cat <<'HELPEOF'
+Plays the Plymouth theme's end animation before the kernel loads a
+hibernation image, so the splash freezes on a finished frame instead of
+mid-throbber. Normal boots are unaffected.
+HELPEOF
+}

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs in the initramfs right before the kernel loads a hibernation image.
+#
+# Loading the image freezes every program, Plymouth included, so the boot
+# throbber stops mid-spin. If a hibernation image is waiting, ask Plymouth to
+# finish first: the theme plays its end animation and stays on the last
+# frame (--retain-splash), so the freeze lands on a finished logo.
+#
+# systemd sets this EFI variable when it hibernates and clears it after
+# resume, so normal boots skip straight past.
+[ -e /sys/firmware/efi/efivars/HibernateLocation-8cf2644b-4b0b-428f-9387-6d876050dc67 ] || exit 0
+command -v plymouth >/dev/null 2>&1 || exit 0
+plymouth --ping 2>/dev/null || exit 0
+
+# `plymouth quit` returns once the end animation has played. Never hold up
+# the resume for more than 5 seconds, whatever Plymouth does.
+plymouth quit --retain-splash &
+pid=$!
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+kill "$pid" 2>/dev/null
+exit 0
