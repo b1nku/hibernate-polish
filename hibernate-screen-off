@@ -1,33 +1,60 @@
 #!/bin/sh
-# systemd-sleep hook: turn the screen off while the machine hibernates, and
-# back on after it resumes. Without it, the lock screen sits frozen
-# mid-animation while the hibernation image is written.
+# systemd-sleep hook for hibernation.
+#
+# pre:  turn the screen off and hand the display from Hyprland to a blank
+#       text console. While Hyprland holds the display, the power-off after
+#       the image is written never finishes (screen dark, keyboard lit, warm).
+#       From a text console it powers off cleanly.
+# post: switch back to the desktop, give the lock screen a moment to finish
+#       drawing, then turn the screen back on.
+#
 #   $1: pre | post    $2: suspend | hibernate | hybrid-sleep | suspend-then-hibernate
 case "$2" in
     hibernate | hybrid-sleep | suspend-then-hibernate) ;;
     *) exit 0 ;;
 esac
-case "$1" in
-    pre) action=off ;;
-    # Give the lock screen a moment to finish drawing before it shows.
-    post) action=on; sleep 0.5 ;;
-    *) exit 0 ;;
-esac
+STATE=/run/hibernate-screen-off.vt
 
-for rt in /run/user/*; do
-    uid=${rt##*/}
-    user=$(id -nu "$uid" 2>/dev/null) || continue
-    for sock in "$rt"/hypr/*/.socket.sock; do
-        [ -S "$sock" ] || continue
-        sig=${sock%/.socket.sock}
-        sig=${sig##*/}
-        run() {
-            runuser -u "$user" -- env XDG_RUNTIME_DIR="$rt" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
-                timeout 3 hyprctl dispatch "$@" 2>/dev/null
-        }
-        # Lua config first, then the classic hyprland.conf dispatcher.
-        out=$(run "hl.dsp.dpms({ action = \"$action\" })")
-        [ "$out" = "ok" ] || run dpms "$action" >/dev/null
+dpms() {
+    for rt in /run/user/*; do
+        uid=${rt##*/}
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        for sock in "$rt"/hypr/*/.socket.sock; do
+            [ -S "$sock" ] || continue
+            sig=${sock%/.socket.sock}
+            sig=${sig##*/}
+            run() {
+                runuser -u "$user" -- env XDG_RUNTIME_DIR="$rt" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
+                    timeout 3 hyprctl dispatch "$@" 2>/dev/null
+            }
+            # Lua config first, then the classic hyprland.conf dispatcher.
+            out=$(run "hl.dsp.dpms({ action = \"$1\" })")
+            [ "$out" = "ok" ] || run dpms "$1" >/dev/null
+        done
     done
-done
+}
+
+case "$1" in
+    pre)
+        dpms off
+        current=$(cat /sys/class/tty/tty0/active 2>/dev/null)
+        blank=$(fgconsole --next-available 2>/dev/null)
+        if [ -n "$current" ] && [ -n "$blank" ] && [ "tty$blank" != "$current" ]; then
+            echo "$current" > "$STATE"
+            # Clear the console and hide its cursor so it's plain black.
+            printf '\033[2J\033[H\033[?25l' > "/dev/tty$blank" 2>/dev/null
+            chvt "$blank"
+            sleep 1   # let Hyprland release the display
+        fi
+        ;;
+    post)
+        if [ -f "$STATE" ]; then
+            vt=$(cat "$STATE")
+            rm -f "$STATE"
+            chvt "${vt#tty}"
+        fi
+        sleep 0.5
+        dpms on
+        ;;
+esac
 exit 0
