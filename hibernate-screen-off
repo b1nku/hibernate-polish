@@ -8,12 +8,18 @@
 # post: switch back to the desktop, give the lock screen a moment to finish
 #       drawing, then turn the screen back on.
 #
+# suspend-then-hibernate runs these hooks twice: pre/post around the suspend,
+# then pre/post around the hibernate. After the suspend we can't tell yet
+# whether systemd will hibernate next, and switching back to Hyprland only to
+# switch away again a second later is a race: sometimes Hyprland still holds
+# the display when the hibernate starts, and the power-off hangs. So after the
+# suspend step the switch back is left to a small background unit that waits
+# until the sleep service has finished.
+#
 #   $1: pre | post    $2: suspend | hibernate | hybrid-sleep | suspend-then-hibernate
-case "$2" in
-    hibernate | hybrid-sleep | suspend-then-hibernate) ;;
-    *) exit 0 ;;
-esac
+#   $SYSTEMD_SLEEP_ACTION: suspend | hibernate | suspend-after-failed-hibernate
 STATE=/run/hibernate-screen-off.vt
+SERVICE=systemd-suspend-then-hibernate.service
 
 dpms() {
     for rt in /run/user/*; do
@@ -34,8 +40,33 @@ dpms() {
     done
 }
 
+restore() {
+    [ -f "$STATE" ] || exit 0   # already switched back
+    vt=$(cat "$STATE")
+    rm -f "$STATE"
+    chvt "${vt#tty}"
+    sleep 0.5
+    dpms on
+}
+
+# Background unit, started after the suspend step of suspend-then-hibernate.
+if [ "$1" = restore-when-awake ]; then
+    while [ "$(systemctl show -P ActiveState "$SERVICE")" = activating ]; do
+        sleep 0.2
+    done
+    restore
+    exit 0
+fi
+
+case "$2" in
+    hibernate | hybrid-sleep | suspend-then-hibernate) ;;
+    *) exit 0 ;;
+esac
+
 case "$1" in
     pre)
+        # Second pre of suspend-then-hibernate: still on the blank console.
+        [ -f "$STATE" ] && exit 0
         dpms off
         current=$(cat /sys/class/tty/tty0/active 2>/dev/null)
         blank=$(fgconsole --next-available 2>/dev/null)
@@ -48,13 +79,15 @@ case "$1" in
         fi
         ;;
     post)
-        if [ -f "$STATE" ]; then
-            vt=$(cat "$STATE")
-            rm -f "$STATE"
-            chvt "${vt#tty}"
+        if [ "$2" = suspend-then-hibernate ] && [ "$SYSTEMD_SLEEP_ACTION" = suspend ] && [ -f "$STATE" ]; then
+            systemd-run --no-block --collect --quiet --unit=hibernate-screen-restore \
+                "$0" restore-when-awake && exit 0
         fi
-        sleep 0.5
-        dpms on
+        if [ -f "$STATE" ]; then
+            restore
+        else
+            dpms on
+        fi
         ;;
 esac
 exit 0
